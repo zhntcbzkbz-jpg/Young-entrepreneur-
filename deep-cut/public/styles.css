@@ -588,3 +588,20 @@ button { font: inherit; color: inherit; }
   color: var(--ink);
   font: 20px/1.2 var(--term);
 }
+
+/* ---------- prompts Claude wrote ---------- */
+
+.new-tag { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; color: var(--muted); font-size: 20px; }
+.new-tag span, .ledger .new {
+  font: 8px/1 var(--pixel);
+  padding: 5px 6px 4px;
+  color: #10122e;
+  background: var(--cyan);
+}
+.ledger .new { font-size: 7px; vertical-align: 2px; }
+
+.charting { padding: 24px 0 8px; }
+.charting .rocket { display: block; width: 36px; height: 56px; margin-bottom: 18px; animation: bob 700ms steps(2) infinite alternate; }
+.charting .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@media (prefers-reduced-motion: reduce) { .charting .rocket { animation: none; } .charting .dots::after { content: "..."; animation: none; } }

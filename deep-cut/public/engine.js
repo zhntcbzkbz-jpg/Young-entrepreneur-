@@ -247,3 +247,48 @@ const BARS = "▁▂▃▄▅▆▇█";
 export function sparkline(scores) {
   return scores.map((s) => (s <= 0 ? "·" : BARS[Math.min(7, Math.floor((s / 100) * 7.99))])).join("");
 }
+
+// ---------- answers from an outside source ----------
+
+const UNSAFE = /[<>\u0000-\u001f]/g;
+
+/**
+ * Like parseAnswers, but for lists we didn't write by hand (prompts Claude
+ * generates). Accepts the compact string format or an array of
+ * {name, share, aliases}. Bad entries, duplicates and aliases that would point
+ * at two answers are dropped instead of throwing.
+ */
+export function parseAnswersLoose(source, tail = TAIL_SHARE) {
+  let entries = [];
+  if (typeof source === "string") {
+    for (const raw of source.split(";")) {
+      const [head, ...aliases] = raw.split("|").map((s) => s.trim());
+      const [name, shareText] = (head || "").split("=").map((s) => s.trim());
+      entries.push({ name, share: shareText ? Number(shareText) : tail, aliases });
+    }
+  } else if (Array.isArray(source)) {
+    entries = source.map((e) => ({
+      name: e?.name,
+      share: e?.share == null ? tail : Number(e.share),
+      aliases: Array.isArray(e?.aliases) ? e.aliases : [],
+    }));
+  }
+
+  const owner = new Map(); // key -> answer
+  const answers = [];
+  for (const e of entries.slice(0, 200)) {
+    const name = String(e.name ?? "").replace(UNSAFE, "").replace(/\s+/g, " ").trim().slice(0, 48);
+    const key = keyOf(name);
+    if (!key || owner.has(key)) continue;
+    const share = Number.isFinite(e.share) && e.share > 0 ? Math.min(60, Math.max(0.05, e.share)) : tail;
+    const answer = { name, share, keys: [key] };
+    owner.set(key, answer);
+    answers.push(answer);
+    for (const alias of e.aliases.slice(0, 6)) {
+      const k = keyOf(String(alias ?? "").replace(UNSAFE, "").slice(0, 48));
+      if (k && !owner.has(k)) { owner.set(k, answer); answer.keys.push(k); }
+    }
+  }
+  answers.sort((a, b) => b.share - a.share);
+  return answers;
+}

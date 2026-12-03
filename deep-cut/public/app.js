@@ -5,6 +5,7 @@ import {
   dailyPrompts, dailyNumber, localDateKey, shuffle, rng, hashString, sparkline, normalize, displayName,
 } from "./engine.js";
 import { rocketSVG, shipSVG, planetImg, startStarfield, sfx, isMuted, setMuted } from "./pixel.js";
+import { initAI, onAIChange, canJudge, canGenerate, viaViewer, judge, generate } from "./ai.js";
 
 const POOL = PROMPTS.map(preparePrompt);
 const BY_ID = new Map(POOL.map((p) => [p.id, p]));
@@ -30,46 +31,108 @@ function writeJSON(key, value) {
 const store = Object.assign({ daily: {}, endlessBest: 0, packBest: {} }, readJSON(STORE_KEY, {}));
 const save = () => writeJSON(STORE_KEY, store);
 const verdictCache = readJSON(VERDICT_KEY, {});
+const RECENT_KEY = "deep-cut:generated";
+const recentGenerated = readJSON(RECENT_KEY, []);
 
-// ---------- answer judge (optional, server-side) ----------
+// ---------- Claude: judge and new prompts (see ai.js) ----------
 
-let judgeOn = false;
-
-async function checkJudge() {
-  try {
-    const res = await fetch("api/status", { cache: "no-store" });
-    judgeOn = res.ok && (await res.json()).judge === true;
-  } catch {
-    judgeOn = false;
-  }
-  document.getElementById("judge-note").textContent = judgeOn
-    ? "Answers that aren't on our list are checked by Claude and marked as such."
-    : "Answers that aren't on our list score 0.";
+function syncAI() {
+  const note = [
+    canJudge()
+      ? "Answers that aren't on our list are checked by Claude and marked with *."
+      : "Answers that aren't on our list score 0.",
+    canGenerate() ? "Prompts marked NEW were written by Claude, and their figures are Claude's estimates." : "",
+  ].join(" ").trim();
+  document.getElementById("judge-note").textContent = note;
+  const rule = document.getElementById("ai-rule");
+  if (rule) rule.hidden = !canGenerate();
 }
 
 async function askJudge(prompt, input) {
   const cacheKey = `${prompt.id}:${normalize(input)}`;
-  if (verdictCache[cacheKey]) return verdictCache[cacheKey];
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
-  try {
-    const res = await fetch("api/judge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ promptId: prompt.id, answer: input }),
-      signal: controller.signal,
-    });
-    if (res.status === 503) judgeOn = false;
-    if (!res.ok) return null;
-    const verdict = await res.json();
-    verdictCache[cacheKey] = verdict;
+  if (!prompt.generated && verdictCache[cacheKey]) return { verdict: verdictCache[cacheKey] };
+  const result = await judge(prompt, input);
+  if (result.verdict && !prompt.generated) {
+    verdictCache[cacheKey] = result.verdict;
+    const keys = Object.keys(verdictCache);
+    if (keys.length > 400) delete verdictCache[keys[0]];
     writeJSON(VERDICT_KEY, verdictCache);
-    return verdict;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
+  return result;
+}
+
+// New prompts for Endless. At most one is written ahead, during the round
+// before it's needed, and every request follows something the player did.
+let gen = null;
+
+function resetGen() {
+  gen?.ctl?.abort();
+  gen = { queue: [], pending: null, ctl: null, stopped: false, themeAt: Math.floor(Math.random() * THEMES.length) };
+}
+resetGen();
+
+const avoidList = () => [...POOL.map((p) => p.text), ...recentGenerated];
+
+function requestGenerated(background) {
+  if (gen.pending || gen.queue.length || gen.stopped || !canGenerate()) return gen.pending;
+  const mine = gen;
+  const ctl = new AbortController();
+  const theme = THEMES[mine.themeAt++ % THEMES.length];
+  mine.ctl = ctl;
+  mine.pending = generate(theme, avoidList(), { signal: ctl.signal, background }).then((r) => {
+    mine.pending = null;
+    if (gen !== mine) return null; // that run is over
+    if (r.prompt) {
+      BY_ID.set(r.prompt.id, r.prompt);
+      recentGenerated.push(r.prompt.text);
+      recentGenerated.splice(0, Math.max(0, recentGenerated.length - 150));
+      writeJSON(RECENT_KEY, recentGenerated);
+      mine.queue.push(r.prompt);
+      return r.prompt;
+    }
+    if (r.error !== "cancelled") {
+      mine.stopped = true; // don't keep asking; the next Endless run tries again
+      if (game?.mode === "endless") {
+        toast(r.error === "busy" ? "Claude is busy. Using our prompts for now"
+          : r.error === "off" ? "Playing from our prompts" : "No new prompt this time. Using ours");
+      }
+    }
+    return null;
+  });
+  return mine.pending;
+}
+
+function renderCharting() {
+  show(`
+    <div class="charting">
+      ${rocketSVG("rocket")}
+      <p class="kicker">Endless</p>
+      <h1 class="prompt">Charting a new prompt<span class="dots" aria-hidden="true"></span></h1>
+      <p class="sub">Claude is writing one you haven't played, with its own answer list.${viaViewer()
+        ? " The first time, Claude asks you to allow this." : ""}</p>
+      <div class="actions"><button class="btn ghost" data-action="skip-new">Use our prompts instead</button></div>
+    </div>`);
+}
+
+/**
+ * Endless alternates: a new prompt from Claude, then one of ours, and so on.
+ * Our 30 are used once each per run; after that every prompt is new.
+ */
+async function nextEndlessPrompt(wait) {
+  const g = game;
+  const exhausted = g.next >= g.curated.length;
+  const wantNew = g.prompts.length % 2 === 0 || exhausted;
+  if (wantNew && !gen.queue.length && (wait || exhausted) && canGenerate() && !gen.stopped) {
+    renderCharting();
+    await requestGenerated(false);
+    if (game !== g) return null;
+  }
+  if (wantNew && gen.queue.length) return gen.queue.shift();
+  if (exhausted) {
+    g.curated = shuffle(POOL, Math.random);
+    g.next = 0;
+  }
+  return g.curated[g.next++];
 }
 
 // ---------- helpers ----------
@@ -180,10 +243,15 @@ function startDaily() {
   renderRound();
 }
 
-function startEndless() {
-  const order = shuffle(POOL, Math.random);
-  newGame("endless", order);
+async function startEndless() {
+  resetGen();
+  newGame("endless", [], { curated: shuffle(POOL, Math.random), next: 0 });
+  const g = game;
+  const first = await nextEndlessPrompt(true);
+  if (!first || game !== g) return;
+  g.prompts.push(first);
   renderRound();
+  requestGenerated(true);
 }
 
 function startPack(theme) {
@@ -202,6 +270,7 @@ function persistDaily() {
 
 function renderHome() {
   game = null;
+  resetGen();
   const key = today();
   const saved = store.daily[key];
   const no = dailyNumber(key);
@@ -260,6 +329,7 @@ function renderHome() {
       <li><span><b>Answer the prompt.</b> Any correct answer counts, and small spelling slips are fine.</span></li>
       <li><span><b>Rarer flies further.</b> The most common answer scores 5. One almost nobody gives scores close to 100.</span></li>
       <li><span><b>Wrong, blank or out of fuel scores 0.</b> In Endless you have three ships, and each zero costs one.</span></li>
+      <li id="ai-rule" ${canGenerate() ? "" : "hidden"}><span><b>Endless never runs out.</b> Claude writes new prompts as you play. They're marked NEW.</span></li>
     </ol>
     <div class="zones">
       ${ZONES.map((z) => `<div class="frame z-${z.key}"><b>${z.label}</b>${z.from}${z.to === 100 ? "+" : `–${z.to - 1}`}</div>`).join("")}
@@ -272,7 +342,7 @@ function renderHome() {
 function renderRound() {
   const prompt = game.prompts[game.index];
   const left = game.mode === "endless"
-    ? `<span>Round ${game.index + 1}</span>${ships(game.lives)}`
+    ? `<span>Round ${game.index + 1} · ${esc(prompt.theme)}</span>${ships(game.lives)}`
     : `<span>${game.index + 1}/${game.prompts.length} · ${esc(prompt.theme)}</span>`;
 
   show(`
@@ -282,6 +352,7 @@ function renderRound() {
       <div class="frame cells">${"<i></i>".repeat(ROUND_SECONDS)}</div>
       <span class="secs" id="secs">${ROUND_SECONDS}</span>
     </div>
+    ${prompt.generated ? `<p class="new-tag"><span>NEW</span>Written by Claude for this run</p>` : ""}
     <h1 class="prompt">${esc(prompt.text)}</h1>
     <form class="answer-form" id="answer-form" autocomplete="off">
       <div class="frame answer-box">
@@ -356,10 +427,10 @@ async function submit(raw, reason) {
       const hit = matchAnswer(prompt, input);
       if (hit) {
         round = { status: "listed", name: hit.answer.name, share: hit.answer.share, exact: hit.exact };
-      } else if (judgeOn) {
+      } else if (canJudge()) {
         setChecking();
-        const verdict = await askJudge(prompt, input);
-        if (!verdict) round = { status: "unreachable" };
+        const { verdict, error } = await askJudge(prompt, input);
+        if (!verdict) round = { status: error === "busy" ? "busy" : error === "off" ? "unlisted" : "unreachable" };
         else if (verdict.valid) {
           const relisted = matchAnswer(prompt, verdict.canonical);
           round = relisted
@@ -379,7 +450,9 @@ async function submit(raw, reason) {
   if (input) round.display = displayName(prompt, round.name || input);
   round.points = round.share != null ? pointsFor(round.share, prompt.top) : 0;
   game.rounds.push(round);
-  if (game.mode === "endless" && round.points === 0) game.lives--;
+  // A zero costs a ship, unless it's only because Claude couldn't be reached.
+  const notTheirFault = round.status === "unreachable" || round.status === "busy";
+  if (game.mode === "endless" && round.points === 0 && !notTheirFault) game.lives--;
   persistDaily();
   renderReveal(prompt, round);
 }
@@ -407,7 +480,8 @@ function describe(round) {
       return `Estimated ${oneIn(round.share)} people.`;
     case "invalid": return "Doesn't count.";
     case "unlisted": return "Not on our list.";
-    case "unreachable": return "Not on our list, and the judge couldn't be reached.";
+    case "unreachable": return "Not on our list, and Claude couldn't be reached to check it.";
+    case "busy": return "Not on our list, and Claude is busy. Try again in a minute.";
     case "timeout": return "Out of time.";
     default: return "Passed.";
   }
@@ -474,9 +548,9 @@ function renderReveal(prompt, round) {
     </div>
     ${flightPath(round.points, zone)}
     ${judged}
-    <p class="kicker">What most people say</p>
+    <p class="kicker">What most people say${prompt.generated ? " · Claude's estimates" : ""}</p>
     ${distribution(prompt, round, `z-${zone.key}`)}
-    ${cuts.length ? `<p class="cuts">Deep space answers on our list: <b>${cuts.map(esc).join("</b>, <b>")}</b>.</p>` : ""}
+    ${cuts.length ? `<p class="cuts">Deep space answers on ${prompt.generated ? "Claude's" : "our"} list: <b>${cuts.map(esc).join("</b>, <b>")}</b>.</p>` : ""}
     <div class="actions">
       <button class="btn" data-action="next" id="next"><span class="arrow">▶</span>${last ? "Flight log" : "Next prompt"}</button>
       ${game.mode === "endless" ? ships(game.lives) : ""}
@@ -508,16 +582,22 @@ function animateFlight(points) {
   requestAnimationFrame(step);
 }
 
-function next() {
-  if (!game || performance.now() - revealedAt < 300) return; // the Enter that submitted shouldn't also skip
+let advancing = false;
+
+async function next() {
+  if (!game || advancing || performance.now() - revealedAt < 300) return; // the Enter that submitted shouldn't also skip
   const over = game.mode === "endless" ? game.lives <= 0 : game.index + 1 >= game.prompts.length;
   if (over) return renderResults(game);
-  game.index++;
-  if (game.mode === "endless" && game.index >= game.prompts.length) {
-    // The whole pool is used up. Reshuffle and keep going.
-    game.prompts = game.prompts.concat(shuffle(POOL, Math.random));
+  if (game.mode === "endless") {
+    const g = game;
+    advancing = true;
+    const p = await nextEndlessPrompt(false).finally(() => { advancing = false; });
+    if (!p || game !== g) return;
+    g.prompts.push(p);
   }
+  game.index++;
   renderRound();
+  if (game.mode === "endless") requestGenerated(true);
 }
 
 // ---------- results ----------
@@ -553,7 +633,7 @@ function renderResults(result) {
     const mark = r.status === "judged" ? ' <span class="hint" title="Checked by Claude">*</span>' : "";
     const z = zoneFor(r.points);
     return `<tr class="z-${z.key}">
-      <td><span class="q">${esc(p?.text ?? "")}</span><span class="a ${r.points ? "" : "miss"}">${esc(ans)}</span>${mark}<span class="z">${z.label}</span></td>
+      <td><span class="q">${p?.generated ? '<span class="new">NEW</span> ' : ""}${esc(p?.text ?? "")}</span><span class="a ${r.points ? "" : "miss"}">${esc(ans)}</span>${mark}<span class="z">${z.label}</span></td>
       <td class="p">${r.points}</td>
     </tr>`;
   }).join("");
@@ -629,6 +709,7 @@ document.addEventListener("click", (e) => {
   else if (action === "pass") submit("", "pass");
   else if (action === "next") next();
   else if (action === "share") share();
+  else if (action === "skip-new") { gen.stopped = true; gen.ctl?.abort(); }
   else if (action === "sound") toggleSound();
 });
 
@@ -655,4 +736,6 @@ document.getElementById("logo").innerHTML = rocketSVG();
 syncSoundButton();
 startStarfield(document.getElementById("stars"));
 renderHome();
-checkJudge();
+onAIChange(syncAI);
+syncAI();
+initAI();

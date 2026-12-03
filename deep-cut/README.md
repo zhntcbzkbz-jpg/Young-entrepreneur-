@@ -19,12 +19,12 @@ npm start          # http://localhost:5173
 npm test
 ```
 
-Node 20 or later. There's no build step. `public/` is plain HTML, CSS and ES modules, so it also works from any static host. The judge described below just stays off there.
+Node 20 or later. There's no build step. `public/` is plain HTML, CSS and ES modules, so it also works from any static host. The Claude features described below just stay off there.
 
 ## Modes
 
 - **Daily**: the same seven prompts for everyone on a given date, with no two in a row from the same theme and nothing repeated from the day before. Progress is saved after every answer, so a refresh doesn't reset the day.
-- **Endless**: random prompts until you score 0 three times.
+- **Endless**: prompts until you score 0 three times, and it never runs out. When Claude is available, every other prompt is a new one Claude writes during play (marked **NEW**), alternating with ours. Once our 30 are used, every prompt is new.
 - **Theme packs**: the five prompts from one theme (Food, Places, Nature, Culture, Science, Everyday).
 
 Streaks and best scores are kept in the browser's `localStorage`.
@@ -41,21 +41,28 @@ Each of the 30 prompts has a list of accepted answers, about 3,500 in total. Eac
 
 ## Where the AI is used
 
-Claude is used in one narrow place: an answer that isn't on the list. Without it, every unlisted answer scores 0, which is unfair to someone who knows a real breed of dog that the list missed.
+Claude does two jobs, both clearly labelled in the game.
 
-When `ANTHROPIC_API_KEY` is set, the server sends only unlisted answers to Claude (`judge.mjs`). It returns a structured verdict: whether the answer is valid, its correct name, an estimated share, and a one-line note. The game then:
+**1. Checking answers that aren't on the list.** The lists can't hold every right answer, so any unlisted answer goes to Claude. It returns a structured verdict: whether the answer is valid, its correct name, an estimated share, and a one-line note. The game:
 
-- labels the answer **"Not on our list, so Claude checked it"** with the note, and marks it with an asterisk on the results screen;
-- caches verdicts on the server and in the browser, so each answer is only checked once;
-- treats the player's text as untrusted data inside tags, limits it to 60 characters, rate-limits the route (20 checks a minute per address), and clamps the estimated share to between 0.1 and 50;
-- falls back to "Not on our list" if the judge is off or can't be reached.
+- labels the answer **"Checked by Claude"** with the note, and marks it with an asterisk on the results screen;
+- caches verdicts, so each answer is only checked once;
+- sends the player's text as untrusted data inside tags, limited to 60 characters, and clamps the estimated share to between 0.1 and 50;
+- falls back to "Not on our list" if Claude is off, and doesn't take an Endless ship when Claude can't be reached.
 
-Claude doesn't write the prompts, generate the copy, or add commentary to your answers.
+**2. Writing new prompts for Endless.** Claude writes a prompt in one of the six themes, with 60 to 90 answers and a share for each, avoiding every prompt already used (ours plus the last 150 it wrote). The reply has to pass the same checks as our data: a "Name a..." prompt, no repeats, and at least 25 distinct answers once duplicates and colliding alternative names are dropped. A new prompt is requested during the round before it's needed, so there's normally no wait. If one fails, that run carries on with our prompts and doesn't ask again.
+
+The reveal for a new prompt says the figures are Claude's estimates. The daily set and theme packs only use our hand-checked prompts, so everyone gets the same daily.
+
+**Where Claude runs.** The instructions and checks live in `public/ai-prompts.js`, shared by both paths:
+
+- *As a Claude artifact*, the page asks Claude directly on the viewer's own account (the first call asks them to allow it). If they decline, both features switch off for that visit.
+- *Run locally*, the page calls the server (`/api/judge`, `/api/generate`), which calls the Claude API when `ANTHROPIC_API_KEY` is set. Both routes share a rate limit of 20 calls a minute per address.
 
 | Variable | Default | |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | (unset) | Turns the judge on |
-| `DEEP_CUT_MODEL` | `claude-opus-5-5` | Model used for verdicts (low effort, server-side refusal fallback on) |
+| `ANTHROPIC_API_KEY` | (unset) | Turns both Claude features on |
+| `DEEP_CUT_MODEL` | `claude-opus-5-5` | Model used by the server (low effort, server-side refusal fallback on) |
 | `PORT` | `5173` | |
 
 ## Adding prompts
@@ -75,10 +82,12 @@ public/index.html    page shell
 public/styles.css    the 8-bit space design (pixel frames and buttons, fuel gauge, flight track)
 public/pixel.js      sprites, generated planets, starfield, sound effects
 public/fonts/        Press Start 2P and VT323 (OFL)
-public/app.js        screens, timer, storage, sharing
+public/app.js        screens, timer, storage, sharing, the Endless prompt queue
+public/ai.js         asks Claude from the page (artifact) or through the server (local)
+public/ai-prompts.js what Claude is asked, and the checks on its replies
 public/engine.js     matching, scoring and daily selection (no DOM; shared with tests and server)
 public/prompts.js    the 30 prompts
-server.mjs           static server, /api/status, /api/judge
-judge.mjs            the Claude call
+server.mjs           static server, /api/status, /api/judge, /api/generate
+judge.mjs            the Claude API calls
 test/                node:test suite
 ```
