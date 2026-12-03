@@ -63,3 +63,40 @@ test("requests carry the answer as tagged data and the used prompts to avoid", (
   assert.match(g, /Theme for this one: Food/);
   for (const x of PROMPTS) assert.ok(g.includes(x.text));
 });
+
+import { nameFits } from "../public/engine.js";
+import { checkQuery, literal, promptFromPack, shareFromLinks } from "../public/wikidata.js";
+
+test("lookups only count when the name found matches what was typed", () => {
+  assert.ok(nameFits("xoloitzcuintle", ["Xoloitzcuintle", "Mexican hairless dog"]));
+  assert.ok(nameFits("Irrawaddy", ["Irrawaddy River"]));
+  assert.ok(nameFits("monet", ["Claude Monet"]));
+  assert.ok(nameFits("Epoises", ["Époisses"])); // typo and accent
+  assert.ok(!nameFits("kohlrabi", ["turnip greens"]));
+  assert.ok(!nameFits("paris", ["Paris Hilton Entertainment Group"]));
+  assert.ok(!nameFits("", ["anything"]));
+});
+
+test("player text can't break out of the Wikidata query", () => {
+  assert.equal(literal('a"b\\c\nd'), '"a\\"b\\\\c d"');
+  const q = checkQuery("?item wdt:P31 wd:Q5 .", '" } DELETE { ?s ?p ?o } #');
+  assert.ok(q.includes('mwapi:search "\\" } DELETE { ?s ?p ?o } #"'));
+});
+
+test("packs become prompts, with surnames for people", () => {
+  const answers = ["Claude Monet=9|Oscar-Claude Monet", "Édouard Manet=5", "Berthe Morisot=1", "Jean Monet=0.1"]
+    .concat(Array.from({ length: 20 }, (_, i) => `Painter ${String.fromCharCode(97 + i)}=0.1`)).join("; ");
+  const p = promptFromPack({ id: "wd-painter-Q142", theme: "Culture", text: "Name a painter from France", wd: "?item wdt:P27 wd:Q142 .", linkScale: 1_000_000, answers });
+  assert.equal(p.source, "wikidata");
+  assert.equal(matchAnswer(p, "Monet").answer.name, "Claude Monet"); // the more famous Monet gets the surname
+  assert.equal(matchAnswer(p, "manet").answer.name, "Édouard Manet");
+  assert.equal(matchAnswer(p, "Morisot").answer.name, "Berthe Morisot");
+  assert.equal(promptFromPack({ id: "x" }), null);
+  // something found live but outside the pack scores as a deep cut
+  assert.ok(pointsFor(shareFromLinks(p, 3), p.top) >= 99);
+  // for our own lists, a lookup is capped well below the top answer
+  const ours = { top: 20 };
+  assert.equal(shareFromLinks(ours, 600), 6); // capped
+  assert.equal(shareFromLinks(ours, 40), 0.5);
+  assert.ok(pointsFor(shareFromLinks(ours, 600), 20) >= 70);
+});

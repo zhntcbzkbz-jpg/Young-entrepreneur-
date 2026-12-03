@@ -6,6 +6,7 @@ import {
 } from "./engine.js";
 import { rocketSVG, shipSVG, planetImg, startStarfield, sfx, isMuted, setMuted } from "./pixel.js";
 import { initAI, onAIChange, canJudge, canGenerate, viaViewer, judge, generate } from "./ai.js";
+import { checkAnswer, shareFromLinks, loadPackIndex, loadPack } from "./wikidata.js";
 
 const POOL = PROMPTS.map(preparePrompt);
 const BY_ID = new Map(POOL.map((p) => [p.id, p]));
@@ -34,18 +35,55 @@ const verdictCache = readJSON(VERDICT_KEY, {});
 const RECENT_KEY = "deep-cut:generated";
 const recentGenerated = readJSON(RECENT_KEY, []);
 
-// ---------- Claude: judge and new prompts (see ai.js) ----------
+// ---------- checking answers and finding new prompts ----------
+//
+// An answer that isn't on the list is looked up on Wikidata (free, no key).
+// Claude is only a fallback, where it's available. New Endless prompts come
+// from the packs built from Wikidata (packs/), and from Claude only where
+// there are no packs.
+
+let packIndex = [];
+const PLAYED_KEY = "deep-cut:played";
+const hasPacks = () => packIndex.length > 0;
+const endlessGrows = () => hasPacks() || canGenerate();
 
 function syncAI() {
   const note = [
-    canJudge()
-      ? "Answers that aren't on our list are checked by Claude and marked with *."
-      : "Answers that aren't on our list score 0.",
-    canGenerate() ? "Prompts marked NEW were written by Claude, and their figures are Claude's estimates." : "",
+    "Answers that aren't on our list are looked up on Wikidata, the free database behind Wikipedia, and marked with *.",
+    hasPacks() ? "NEW prompts are built from Wikidata, and their figures come from how many Wikipedias cover each answer." : "",
+    !hasPacks() && canGenerate() ? "NEW prompts were written by Claude, and their figures are Claude's estimates." : "",
   ].join(" ").trim();
   document.getElementById("judge-note").textContent = note;
   const rule = document.getElementById("ai-rule");
-  if (rule) rule.hidden = !canGenerate();
+  if (rule) {
+    rule.hidden = !endlessGrows();
+    rule.querySelector(".count").textContent = hasPacks() ? `${packIndex.length} more prompts` : "New prompts";
+  }
+}
+
+/**
+ * Rules on an answer that isn't on the prompt's list. Resolves a round, or
+ * null when nothing could check it.
+ */
+async function lookUp(prompt, input) {
+  let reached = false;
+  if (prompt.wd) {
+    try {
+      const { found } = await checkAnswer(prompt, input);
+      reached = true;
+      if (found) {
+        return { status: "wikidata", name: found.name, share: shareFromLinks(prompt, found.links), note: found.description, wikidataId: found.id };
+      }
+    } catch { /* unreachable: try Claude */ }
+  }
+  if (canJudge()) {
+    const { verdict, error } = await askJudge(prompt, input);
+    if (verdict?.valid) return { status: "judged", name: verdict.canonical, share: verdict.share, note: verdict.note };
+    if (verdict) return { status: "invalid", note: verdict.note };
+    if (!reached && error === "busy") return { status: "busy" };
+  }
+  if (reached) return { status: "unlisted" };
+  return prompt.wd || canJudge() ? { status: "unreachable" } : { status: "unlisted" };
 }
 
 async function askJudge(prompt, input) {
@@ -67,33 +105,76 @@ let gen = null;
 
 function resetGen() {
   gen?.ctl?.abort();
-  gen = { queue: [], pending: null, ctl: null, stopped: false, themeAt: Math.floor(Math.random() * THEMES.length) };
+  gen = {
+    queue: [], pending: null, ctl: null, stopped: false, used: new Set(), lastTheme: null,
+    themeAt: Math.floor(Math.random() * THEMES.length),
+  };
 }
 resetGen();
 
 const avoidList = () => [...POOL.map((p) => p.text), ...recentGenerated];
 
+/** A pack not played recently, avoiding the theme just played. */
+function pickPack() {
+  const played = new Set(readJSON(PLAYED_KEY, []));
+  let pool = packIndex.filter((p) => !played.has(p.id) && !gen.used.has(p.id));
+  if (!pool.length) {
+    writeJSON(PLAYED_KEY, []); // seen them all: start over
+    pool = packIndex.filter((p) => !gen.used.has(p.id));
+  }
+  const fresh = pool.filter((p) => p.theme !== gen.lastTheme);
+  const from = fresh.length ? fresh : pool;
+  return from[Math.floor(Math.random() * from.length)];
+}
+
+function markPlayed(prompt) {
+  if (prompt.source !== "wikidata") return;
+  const played = readJSON(PLAYED_KEY, []);
+  played.push(prompt.id);
+  writeJSON(PLAYED_KEY, played.slice(-2000));
+}
+
+async function nextNew(ctl, background) {
+  if (hasPacks()) {
+    for (let tries = 0; tries < 3; tries++) {
+      const pick = pickPack();
+      if (!pick) break;
+      gen.used.add(pick.id);
+      try {
+        const prompt = await loadPack(pick.id, ctl.signal);
+        if (prompt) return { prompt };
+      } catch {
+        if (ctl.signal.aborted) return { error: "cancelled" };
+      }
+    }
+    if (!canGenerate()) return { error: "failed" };
+  }
+  const theme = THEMES[gen.themeAt++ % THEMES.length];
+  return generate(theme, avoidList(), { signal: ctl.signal, background });
+}
+
 function requestGenerated(background) {
-  if (gen.pending || gen.queue.length || gen.stopped || !canGenerate()) return gen.pending;
+  if (gen.pending || gen.queue.length || gen.stopped || !endlessGrows()) return gen.pending;
   const mine = gen;
   const ctl = new AbortController();
-  const theme = THEMES[mine.themeAt++ % THEMES.length];
   mine.ctl = ctl;
-  mine.pending = generate(theme, avoidList(), { signal: ctl.signal, background }).then((r) => {
+  mine.pending = nextNew(ctl, background).then((r) => {
     mine.pending = null;
     if (gen !== mine) return null; // that run is over
     if (r.prompt) {
       BY_ID.set(r.prompt.id, r.prompt);
-      recentGenerated.push(r.prompt.text);
-      recentGenerated.splice(0, Math.max(0, recentGenerated.length - 150));
-      writeJSON(RECENT_KEY, recentGenerated);
+      if (r.prompt.source !== "wikidata") {
+        recentGenerated.push(r.prompt.text);
+        recentGenerated.splice(0, Math.max(0, recentGenerated.length - 150));
+        writeJSON(RECENT_KEY, recentGenerated);
+      }
       mine.queue.push(r.prompt);
       return r.prompt;
     }
     if (r.error !== "cancelled") {
       mine.stopped = true; // don't keep asking; the next Endless run tries again
       if (game?.mode === "endless") {
-        toast(r.error === "busy" ? "Claude is busy. Using our prompts for now"
+        toast(r.error === "busy" ? "Busy right now. Using our prompts for now"
           : r.error === "off" ? "Playing from our prompts" : "No new prompt this time. Using ours");
       }
     }
@@ -108,8 +189,8 @@ function renderCharting() {
       ${rocketSVG("rocket")}
       <p class="kicker">Endless</p>
       <h1 class="prompt">Charting a new prompt<span class="dots" aria-hidden="true"></span></h1>
-      <p class="sub">Claude is writing one you haven't played, with its own answer list.${viaViewer()
-        ? " The first time, Claude asks you to allow this." : ""}</p>
+      <p class="sub">${hasPacks() ? "Loading one you haven't played yet." : `Claude is writing one you haven't played, with its own answer list.${viaViewer()
+        ? " The first time, Claude asks you to allow this." : ""}`}</p>
       <div class="actions"><button class="btn ghost" data-action="skip-new">Use our prompts instead</button></div>
     </div>`);
 }
@@ -122,12 +203,16 @@ async function nextEndlessPrompt(wait) {
   const g = game;
   const exhausted = g.next >= g.curated.length;
   const wantNew = g.prompts.length % 2 === 0 || exhausted;
-  if (wantNew && !gen.queue.length && (wait || exhausted) && canGenerate() && !gen.stopped) {
+  if (wantNew && !gen.queue.length && (wait || exhausted) && endlessGrows() && !gen.stopped) {
     renderCharting();
     await requestGenerated(false);
     if (game !== g) return null;
   }
-  if (wantNew && gen.queue.length) return gen.queue.shift();
+  if (wantNew && gen.queue.length) {
+    const p = gen.queue.shift();
+    markPlayed(p);
+    return p;
+  }
   if (exhausted) {
     g.curated = shuffle(POOL, Math.random);
     g.next = 0;
@@ -250,6 +335,7 @@ async function startEndless() {
   const first = await nextEndlessPrompt(true);
   if (!first || game !== g) return;
   g.prompts.push(first);
+  gen.lastTheme = first.theme;
   renderRound();
   requestGenerated(true);
 }
@@ -326,10 +412,10 @@ function renderHome() {
 
     <div class="section-head"><h2>How it works</h2></div>
     <ol class="rules">
-      <li><span><b>Answer the prompt.</b> Any correct answer counts, and small spelling slips are fine.</span></li>
+      <li><span><b>Answer the prompt.</b> Any correct answer counts, not just the ones on our list: we look the rest up on Wikidata. Small spelling slips are fine.</span></li>
       <li><span><b>Rarer flies further.</b> The most common answer scores 5. One almost nobody gives scores close to 100.</span></li>
       <li><span><b>Wrong, blank or out of fuel scores 0.</b> In Endless you have three ships, and each zero costs one.</span></li>
-      <li id="ai-rule" ${canGenerate() ? "" : "hidden"}><span><b>Endless never runs out.</b> Claude writes new prompts as you play. They're marked NEW.</span></li>
+      <li id="ai-rule" ${endlessGrows() ? "" : "hidden"}><span><b>Endless never runs out.</b> <span class="count">New prompts</span> join ours as you play. They're marked NEW.</span></li>
     </ol>
     <div class="zones">
       ${ZONES.map((z) => `<div class="frame z-${z.key}"><b>${z.label}</b>${z.from}${z.to === 100 ? "+" : `–${z.to - 1}`}</div>`).join("")}
@@ -352,7 +438,7 @@ function renderRound() {
       <div class="frame cells">${"<i></i>".repeat(ROUND_SECONDS)}</div>
       <span class="secs" id="secs">${ROUND_SECONDS}</span>
     </div>
-    ${prompt.generated ? `<p class="new-tag"><span>NEW</span>Written by Claude for this run</p>` : ""}
+    ${prompt.generated ? `<p class="new-tag"><span>NEW</span>${prompt.source === "wikidata" ? "Built from Wikidata" : "Written by Claude for this run"}</p>` : ""}
     <h1 class="prompt">${esc(prompt.text)}</h1>
     <form class="answer-form" id="answer-form" autocomplete="off">
       <div class="frame answer-box">
@@ -427,16 +513,12 @@ async function submit(raw, reason) {
       const hit = matchAnswer(prompt, input);
       if (hit) {
         round = { status: "listed", name: hit.answer.name, share: hit.answer.share, exact: hit.exact };
-      } else if (canJudge()) {
+      } else if (prompt.wd || canJudge()) {
         setChecking();
-        const { verdict, error } = await askJudge(prompt, input);
-        if (!verdict) round = { status: error === "busy" ? "busy" : error === "off" ? "unlisted" : "unreachable" };
-        else if (verdict.valid) {
-          const relisted = matchAnswer(prompt, verdict.canonical);
-          round = relisted
-            ? { status: "listed", name: relisted.answer.name, share: relisted.answer.share, exact: false }
-            : { status: "judged", name: verdict.canonical, share: verdict.share, note: verdict.note };
-        } else round = { status: "invalid", note: verdict.note };
+        round = await lookUp(prompt, input);
+        // The lookup may have found the proper name of something that is on the list.
+        const relisted = round.name && matchAnswer(prompt, round.name);
+        if (relisted) round = { status: "listed", name: relisted.answer.name, share: relisted.answer.share, exact: false };
       } else {
         round = { status: "unlisted" };
       }
@@ -464,13 +546,13 @@ function setChecking() {
   const hint = document.getElementById("hint");
   if (hint) {
     hint.className = "checking";
-    hint.textContent = "Not on our list. Asking Claude to check it";
+    hint.textContent = "Not on our list. Looking it up";
   }
 }
 
 // ---------- reveal ----------
 
-function describe(round) {
+function describe(prompt, round) {
   switch (round.status) {
     case "listed":
       return round.exact
@@ -478,10 +560,12 @@ function describe(round) {
         : `Read as <b>${esc(round.display)}</b>. About ${oneIn(round.share)} people would say this.`;
     case "judged":
       return `Estimated ${oneIn(round.share)} people.`;
+    case "wikidata":
+      return `Found on Wikidata. Roughly ${oneIn(round.share)} people.`;
     case "invalid": return "Doesn't count.";
-    case "unlisted": return "Not on our list.";
-    case "unreachable": return "Not on our list, and Claude couldn't be reached to check it.";
-    case "busy": return "Not on our list, and Claude is busy. Try again in a minute.";
+    case "unlisted": return prompt.wd ? "Not on our list, and no match on Wikidata." : "Not on our list.";
+    case "unreachable": return "Not on our list, and the lookup couldn't be reached, so it doesn't cost a ship.";
+    case "busy": return "Not on our list, and the checker is busy. Try again in a minute.";
     case "timeout": return "Out of time.";
     default: return "Passed.";
   }
@@ -534,6 +618,11 @@ function renderReveal(prompt, round) {
 
   let judged = "";
   if (round.status === "judged") judged = `<p class="judged"><b>Checked by Claude.</b> Not on our list, but accepted. ${esc(round.note)}</p>`;
+  if (round.status === "wikidata") {
+    const what = round.note ? `${esc(round.display)}: ${esc(round.note)}.` : "";
+    judged = `<p class="judged"><b>Checked on Wikidata.</b> Not on our list, but it's real and it fits. ${what}
+      <a href="https://www.wikidata.org/wiki/${esc(round.wikidataId)}" target="_blank" rel="noopener">See entry</a></p>`;
+  }
   if (round.status === "invalid" && round.note) judged = `<p class="judged"><b>Checked by Claude.</b> ${esc(round.note)}</p>`;
 
   show(`
@@ -542,15 +631,15 @@ function renderReveal(prompt, round) {
       <div>
         <span class="zone z-${zone.key}">${zone.label}</span>
         <p class="said ${round.points ? "" : "miss"}">${esc(said)}</p>
-        <p class="detail">${describe(round)}</p>
+        <p class="detail">${describe(prompt, round)}</p>
       </div>
       <div class="points"><b id="pts">0</b><span>points</span></div>
     </div>
     ${flightPath(round.points, zone)}
     ${judged}
-    <p class="kicker">What most people say${prompt.generated ? " · Claude's estimates" : ""}</p>
+    <p class="kicker">What most people say${prompt.source === "wikidata" ? " · from Wikipedia coverage" : prompt.generated ? " · Claude's estimates" : ""}</p>
     ${distribution(prompt, round, `z-${zone.key}`)}
-    ${cuts.length ? `<p class="cuts">Deep space answers on ${prompt.generated ? "Claude's" : "our"} list: <b>${cuts.map(esc).join("</b>, <b>")}</b>.</p>` : ""}
+    ${cuts.length ? `<p class="cuts">Deep space answers on ${prompt.source === "wikidata" ? "the" : prompt.generated ? "Claude's" : "our"} list: <b>${cuts.map(esc).join("</b>, <b>")}</b>.</p>` : ""}
     <div class="actions">
       <button class="btn" data-action="next" id="next"><span class="arrow">▶</span>${last ? "Flight log" : "Next prompt"}</button>
       ${game.mode === "endless" ? ships(game.lives) : ""}
@@ -594,6 +683,7 @@ async function next() {
     const p = await nextEndlessPrompt(false).finally(() => { advancing = false; });
     if (!p || game !== g) return;
     g.prompts.push(p);
+    gen.lastTheme = p.theme;
   }
   game.index++;
   renderRound();
@@ -630,14 +720,15 @@ function renderResults(result) {
   const rows = result.rounds.map((r) => {
     const p = BY_ID.get(r.promptId);
     const ans = r.input ? r.display || r.input : "–";
-    const mark = r.status === "judged" ? ' <span class="hint" title="Checked by Claude">*</span>' : "";
+    const mark = r.status === "judged" ? ' <span class="hint" title="Checked by Claude">*</span>'
+      : r.status === "wikidata" ? ' <span class="hint" title="Checked on Wikidata">*</span>' : "";
     const z = zoneFor(r.points);
     return `<tr class="z-${z.key}">
       <td><span class="q">${p?.generated ? '<span class="new">NEW</span> ' : ""}${esc(p?.text ?? "")}</span><span class="a ${r.points ? "" : "miss"}">${esc(ans)}</span>${mark}<span class="z">${z.label}</span></td>
       <td class="p">${r.points}</td>
     </tr>`;
   }).join("");
-  const anyJudged = result.rounds.some((r) => r.status === "judged");
+  const checkedBy = [...new Set(result.rounds.map((r) => ({ judged: "Claude", wikidata: "Wikidata" })[r.status]).filter(Boolean))];
 
   show(`
     <p class="kicker">Flight log · ${esc(title)}</p>
@@ -647,7 +738,7 @@ function renderResults(result) {
       <thead><tr><th>Prompt and answer</th><th>Points</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    ${anyJudged ? `<p class="hint" style="margin:-14px 0 24px">* Not on our list. Checked by Claude.</p>` : ""}
+    ${checkedBy.length ? `<p class="hint" style="margin:-14px 0 24px">* Not on our list. Checked on ${checkedBy.join(" and ")}.</p>` : ""}
     <div class="actions">
       <button class="btn" data-action="share">Share score</button>
       ${result.mode === "daily"
@@ -739,3 +830,4 @@ renderHome();
 onAIChange(syncAI);
 syncAI();
 initAI();
+loadPackIndex().then((list) => { packIndex = list; syncAI(); });

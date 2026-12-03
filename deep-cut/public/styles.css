@@ -605,3 +605,4 @@ button { font: inherit; color: inherit; }
 .charting .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 @media (prefers-reduced-motion: reduce) { .charting .rocket { animation: none; } .charting .dots::after { content: "..."; animation: none; } }
+.judged a { color: var(--cyan); white-space: nowrap; }

@@ -15,7 +15,7 @@ export const THEMES = ["Food", "Places", "Nature", "Culture", "Science", "Everyd
 export const PROMPTS = [
   // ---------------- Food ----------------
   {
-    id: "fruit", theme: "Food", text: "Name a fruit",
+    id: "fruit", wd: "VALUES ?c { wd:Q1364 wd:Q3314483 } ?item (wdt:P31|wdt:P279)/wdt:P279* ?c .", theme: "Food", text: "Name a fruit",
     answers: `
       apple=20; banana=15; orange=9; strawberry=8; mango=6; grape=5; pineapple=4; watermelon=4; peach=3;
       pear=3; cherry=3; kiwi=2|kiwifruit; blueberry=2; lemon=1.5; plum=1; raspberry=1; pomegranate=1;
@@ -33,7 +33,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "vegetable", theme: "Food", text: "Name a vegetable",
+    id: "vegetable", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q11004 .", theme: "Food", text: "Name a vegetable",
     answers: `
       carrot=18; broccoli=12; potato=8; lettuce=5; cucumber=5; tomato=4; spinach=4; onion=4; pea=3; cabbage=3;
       corn=3|sweetcorn|maize; cauliflower=3; pepper=3|bell pepper|capsicum; celery=2;
@@ -54,7 +54,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "cheese", titleCase: true, theme: "Food", text: "Name a type of cheese",
+    id: "cheese", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q10943 .", titleCase: true, theme: "Food", text: "Name a type of cheese",
     answers: `
       cheddar=24; mozzarella=15; parmesan=9|parmigiano|parmigiano reggiano; brie=7;
       swiss=5|emmental|emmentaler; feta=5; gouda=5; blue cheese=3|blue; camembert=3;
@@ -72,7 +72,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "dessert", theme: "Food", text: "Name a dessert",
+    id: "dessert", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q182940 .", theme: "Food", text: "Name a dessert",
     answers: `
       ice cream=22; cake=14|chocolate cake; brownie=8; cheesecake=7; cookie=6; pie=5|apple pie; tiramisu=4;
       pudding=3; donut=3|doughnut; cupcake=3; creme brulee=2; mousse=2|chocolate mousse; macaron=1.5;
@@ -99,7 +99,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "spice", theme: "Food", text: "Name a herb or spice",
+    id: "spice", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q42527 .", theme: "Food", text: "Name a herb or spice",
     answers: `
       cinnamon=12; basil=10; pepper=9|black pepper|peppercorn; oregano=7; paprika=6|smoked paprika; cumin=6;
       garlic=5; thyme=5; rosemary=5; parsley=4; ginger=4; turmeric=4;
@@ -161,7 +161,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "island", titleCase: true, theme: "Places", text: "Name an island",
+    id: "island", wd: "?item wdt:P31/wdt:P279* wd:Q23442 .", titleCase: true, theme: "Places", text: "Name an island",
     answers: `
       hawaii=8|big island; bali=8; jamaica=6; greenland=5; madagascar=5; iceland=5; sicily=4; ireland=3;
       cuba=3; tasmania=3; great britain=3|britain; sri lanka=2; crete=2; cyprus=2; mallorca=2|majorca;
@@ -183,7 +183,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "river", titleCase: true, theme: "Places", text: "Name a river",
+    id: "river", wd: "?item wdt:P31/wdt:P279* wd:Q4022 .", titleCase: true, theme: "Places", text: "Name a river",
     answers: `
       nile=25; amazon=18; thames=8; mississippi=8; seine=4; danube=4; ganges=4|ganga; yangtze=3|chang jiang;
       rhine=3; euphrates=2; tigris=2; mekong=1.5; volga=1.5; congo=1; hudson=1; colorado=1; missouri=0.8;
@@ -301,7 +301,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "dog", titleCase: true, theme: "Nature", text: "Name a dog breed",
+    id: "dog", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q39367 .", titleCase: true, theme: "Nature", text: "Name a dog breed",
     answers: `
       labrador=16|labrador retriever|lab; golden retriever=12; german shepherd=10|alsatian; poodle=6;
       bulldog=5|english bulldog; chihuahua=5; husky=4|siberian husky; beagle=4; pug=3; dalmatian=3;
@@ -335,7 +335,7 @@ export const PROMPTS = [
 
   // ---------------- Culture ----------------
   {
-    id: "instrument", theme: "Culture", text: "Name a musical instrument",
+    id: "instrument", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q34379 .", theme: "Culture", text: "Name a musical instrument",
     answers: `
       guitar=24; piano=20; drums=10|drum; violin=10; flute=5; trumpet=4; saxophone=4|sax; cello=3; clarinet=2;
       harp=2; ukulele=1.5; bass=1.5|bass guitar|double bass; trombone=1.5; keyboard=1; harmonica=1; tuba=1;
@@ -357,7 +357,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "board-game", titleCase: true, theme: "Culture", text: "Name a board game",
+    id: "board-game", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q131436 .", titleCase: true, theme: "Culture", text: "Name a board game",
     answers: `
       monopoly=26; chess=22; scrabble=8; checkers=6|draughts; snakes and ladders=5|chutes and ladders;
       clue=4|cluedo; backgammon=3|tawla|tavla; risk=3; catan=2|settlers of catan; ludo=2|parcheesi|pachisi;
@@ -398,7 +398,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "myth", titleCase: true, theme: "Culture", text: "Name a mythical creature",
+    id: "myth", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q2239243 .", titleCase: true, theme: "Culture", text: "Name a mythical creature",
     answers: `
       dragon=26; unicorn=20; mermaid=8; phoenix=6; vampire=5; werewolf=4; griffin=3|gryphon|griffon;
       fairy=3|faerie; centaur=2.5; pegasus=2.5; troll=2; goblin=2; minotaur=2; yeti=2|abominable snowman;
@@ -419,7 +419,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "language", titleCase: true, theme: "Culture", text: "Name a language",
+    id: "language", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q34770 . FILTER NOT EXISTS { ?item wdt:P31/wdt:P279?/wdt:P279? wd:Q9143 }", titleCase: true, theme: "Culture", text: "Name a language",
     answers: `
       english=20; spanish=18; french=12; arabic=8; chinese=6|mandarin|mandarin chinese; german=6; japanese=4;
       italian=4; russian=3; portuguese=3; hindi=3; korean=2; urdu=1.5; turkish=1; greek=1; latin=1; dutch=0.8;
@@ -464,7 +464,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "bone", theme: "Science", text: "Name a bone in the human body",
+    id: "bone", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q265868 .", theme: "Science", text: "Name a bone in the human body",
     answers: `
       femur=24|thigh bone; skull=14|cranium; rib=10; spine=5|backbone|spinal column|vertebral column;
       tibia=5|shin bone|shinbone; humerus=4|funny bone; pelvis=4|hip bone|hip; jaw=3|jawbone|mandible;
@@ -494,7 +494,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "unit", theme: "Science", text: "Name a unit of measurement",
+    id: "unit", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q47574 .", theme: "Science", text: "Name a unit of measurement",
     answers: `
       meter=18|metre; kilogram=10|kilo; inch=8; centimeter=7|centimetre; foot=6|feet; mile=6; gram=5;
       kilometer=5|kilometre|km; liter=4|litre; pound=4|lb; second=3; ounce=2; yard=2; celsius=2|degree celsius;
@@ -513,7 +513,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "code-lang", titleCase: true, theme: "Science", text: "Name a programming language",
+    id: "code-lang", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q9143 .", titleCase: true, theme: "Science", text: "Name a programming language",
     answers: `
       Python=30; Java=15; JavaScript=14|js; C=6; C++=6|cplusplus|cpp; HTML=3; C#=3|csharp|c sharp; SQL=2;
       ruby=2; swift=2; PHP=2; rust=1.5; go=1.5|golang; TypeScript=1.2|ts; kotlin=0.8; scratch=0.8; R=0.6;
@@ -533,7 +533,7 @@ export const PROMPTS = [
 
   // ---------------- Everyday ----------------
   {
-    id: "colour", theme: "Everyday", text: "Name a colour",
+    id: "colour", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q1075 .", theme: "Everyday", text: "Name a colour",
     answers: `
       blue=28; red=20; green=12; purple=7; yellow=6; black=4; pink=4; orange=4; white=3; brown=2;
       grey=1.5|gray; turquoise=1; teal=1; navy=0.8|navy blue; violet=0.6; maroon=0.6; magenta=0.5; gold=0.5;
@@ -570,7 +570,7 @@ export const PROMPTS = [
     `,
   },
   {
-    id: "shoe", theme: "Everyday", text: "Name a type of shoe",
+    id: "shoe", wd: "?item (wdt:P31|wdt:P279)/wdt:P279* wd:Q22676 .", theme: "Everyday", text: "Name a type of shoe",
     answers: `
       sneaker=24|trainer|running shoe|tennis shoe; boot=14; sandal=12; high heel=10|heel|stiletto;
       flip flop=6|thong|jandal; slipper=5; loafer=4; flat=2|ballet flat|ballerina; crocs=2|croc; oxford=1.5;

@@ -115,6 +115,27 @@ export function matchAnswer(prompt, input) {
   return { answer: best, exact: false };
 }
 
+/**
+ * Does what the player typed plausibly name this thing? Used on lookups from
+ * outside lists, where a search can return something only loosely related.
+ * Accepts an exact name or alias, a small typo, or the name with one word
+ * missing ("Irrawaddy" for "Irrawaddy River", "Monet" for "Claude Monet").
+ */
+export function nameFits(input, names) {
+  const k = keyOf(input);
+  if (!k) return false;
+  const words = normalize(input).split(" ").map(keyOf);
+  const allow = typoAllowance(k.length);
+  return names.some((n) => {
+    const kn = keyOf(n);
+    if (!kn) return false;
+    if (kn === k) return true;
+    if (allow && kn.length >= 5 && levenshtein(k, kn, allow) <= allow) return true;
+    const nw = normalize(n).split(" ").map(keyOf);
+    return nw.length - words.length === 1 && words.every((w) => nw.includes(w));
+  });
+}
+
 // ---------- display ----------
 
 const SMALL_WORDS = new Set(["and", "of", "the", "de", "da", "del", "du", "la", "le", "in", "on", "to", "a", "o"]);
